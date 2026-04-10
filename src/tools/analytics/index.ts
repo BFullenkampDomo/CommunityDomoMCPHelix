@@ -370,10 +370,43 @@ CRITICAL: conditionalFormats and segments must be OBJECTS not arrays. variables 
 
   server.tool(
     "domo_layout_update",
-    "Update a page layout (card positions, sizes, styles). MUST acquire write lock first via domo_layout_lock. Send the full layout object. Release lock after with domo_layout_unlock.",
+    `Update an App Studio page layout — position cards on the canvas grid. MUST acquire write lock first via domo_layout_lock. Release after with domo_layout_unlock.
+
+WORKFLOW: domo_stack_get (read current layout + layoutId) → domo_layout_lock → domo_layout_update → domo_layout_unlock.
+
+Cards created via API land in the APPENDIX by default. Use this tool to move them to the main canvas.
+
+LAYOUT STRUCTURE: The body is the full pageLayoutV4 object from domo_stack_get, modified. Key sections:
+
+content[]: Array of content items. Each has a contentKey (integer), type (CARD/HEADER/SEPARATOR/PAGE_BREAK), and display properties.
+  Card content: { "contentKey": 1, "cardId": 12345, "cardUrn": "12345", "type": "CARD", "hideTitle": false, "hideFooter": true, "hideSummary": false, "summaryNumberOnly": true, "hideDescription": true, "acceptFilters": true, "acceptDateFilter": true, "showMoreContent": false, ... }
+  Header: { "contentKey": 10, "text": "Section Title", "type": "HEADER", ... }
+  Separator: { "contentKey": 9, "type": "SEPARATOR", ... }
+
+standard.template[]: Desktop grid (60 units wide). Each entry positions a content item:
+  { "contentKey": 1, "x": 0, "y": 0, "width": 15, "height": 16, "type": "CARD", "virtual": false, "virtualAppendix": false, "children": [] }
+
+compact.template[]: Mobile grid (12 units wide). Same structure, different dimensions.
+
+CRITICAL RULES:
+- Every contentKey in content[] MUST appear in BOTH standard.template AND compact.template — missing entries cause 400
+- Main canvas items: virtual: false, virtualAppendix: false
+- Appendix items: virtual: true, virtualAppendix: true
+- Grid is 60 units wide (standard). Common layouts: 4 KPIs across top = 15 wide each. Full width chart = 60 wide.
+- Height is relative — KPI cards ~16 units, charts ~25-30 units, tables ~20 units
+- Cards stack vertically by y position. No overlap allowed.
+
+EXAMPLE — 4 KPIs across top + full-width chart below:
+standard.template: [
+  { contentKey:1, x:0,  y:0,  width:15, height:16, type:"CARD", virtual:false, virtualAppendix:false, children:[] },
+  { contentKey:2, x:15, y:0,  width:15, height:16, type:"CARD", virtual:false, virtualAppendix:false, children:[] },
+  { contentKey:3, x:30, y:0,  width:15, height:16, type:"CARD", virtual:false, virtualAppendix:false, children:[] },
+  { contentKey:4, x:45, y:0,  width:15, height:16, type:"CARD", virtual:false, virtualAppendix:false, children:[] },
+  { contentKey:5, x:0,  y:16, width:60, height:25, type:"CARD", virtual:false, virtualAppendix:false, children:[] }
+]`,
     {
-      layoutId: z.string().describe("The layout ID (from domo_layout_get response)"),
-      body: z.string().describe("Full layout object JSON"),
+      layoutId: z.string().describe("The layout ID (from pageLayoutV4.layoutId in domo_stack_get response)"),
+      body: z.string().describe("Full pageLayoutV4 object JSON with modified content and template arrays"),
     },
     async ({ layoutId, body }) => {
       const res = await auth.fetch(`/api/content/v4/pages/layouts/${layoutId}`, {
