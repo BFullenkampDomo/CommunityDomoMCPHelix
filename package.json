@@ -1,0 +1,27 @@
+{
+  "name": "community-domo-mcp-helix",
+  "version": "0.1.0",
+  "description": "Native-first Domo MCP server for Claude Code and Claude Managed Agents",
+  "type": "module",
+  "main": "dist/index.js",
+  "bin": {
+    "domo-mcp": "dist/index.js"
+  },
+  "scripts": {
+    "build": "tsc",
+    "dev": "tsc --watch",
+    "start": "node dist/index.js"
+  },
+  "keywords": ["domo", "mcp", "claude", "analytics", "bi"],
+  "license": "MIT",
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.12.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.7.0"
+  }
+}

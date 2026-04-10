@@ -1,0 +1,395 @@
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { z } from "zod";
+import type { DomoAuth } from "../../auth/index.js";
+
+export function registerAnalyticsTools(server: McpServer, auth: DomoAuth): void {
+  // ── Cards (native, always prefer) ──────────────────────────────────
+
+  server.tool(
+    "domo_page_cards",
+    "List all cards on a page (works for both App Studio views and classic pages). Cards are the building blocks — bar charts, line charts, pie charts, KPIs, tables, etc. Always explore native card types before considering a custom app. For App Studio apps, the viewId doubles as a pageId.",
+    {
+      pageId: z.string().describe("The page/view ID to list cards for (use viewId from App Studio apps)"),
+    },
+    async ({ pageId }) => {
+      const res = await auth.fetch(`/api/content/v1/pages/${pageId}/cards`);
+      if (!res.ok) {
+        return { content: [{ type: "text", text: `Error ${res.status}: ${await res.text()}` }] };
+      }
+      return { content: [{ type: "text", text: JSON.stringify(await res.json(), null, 2) }] };
+    }
+  );
+
+  server.tool(
+    "domo_card_get_details",
+    "Get a card's column definitions, dataset binding, and BeastMode references. Returns column names, types, and which dataset columns or calculations they map to.",
+    {
+      cardId: z.string().describe("The card ID"),
+    },
+    async ({ cardId }) => {
+      const res = await auth.fetch(`/api/content/v1/cards/${cardId}/details`);
+      if (!res.ok) {
+        return { content: [{ type: "text", text: `Error ${res.status}: ${await res.text()}` }] };
+      }
+      return { content: [{ type: "text", text: JSON.stringify(await res.json(), null, 2) }] };
+    }
+  );
+
+  server.tool(
+    "domo_card_get_data",
+    "Get a card's rendered data including chart role mappings (ITEM, VALUE, TARGET, SERIES), number formats, summary number, and actual row data. Useful for understanding how a card is configured.",
+    {
+      cardId: z.string().describe("The card ID"),
+    },
+    async ({ cardId }) => {
+      const res = await auth.fetch(`/api/content/v1/cards/${cardId}/data`);
+      if (!res.ok) {
+        return { content: [{ type: "text", text: `Error ${res.status}: ${await res.text()}` }] };
+      }
+      return { content: [{ type: "text", text: JSON.stringify(await res.json(), null, 2) }] };
+    }
+  );
+
+  server.tool(
+    "domo_card_create",
+    "Create a native Domo card (bar, line, pie, KPI, table, etc.) on a page. ALWAYS prefer native cards before considering custom apps. For App Studio apps, use the viewId as the pageId. Provide the full card body JSON including definition (subscriptions, charts, formulas) and dataProvider. Card is created via PUT /content/v3/cards/kpi?pageId=. Common chartTypes: badge_vert_bar, badge_horiz_bar, badge_line, badge_pie, badge_donut, badge_singlevalue, badge_table, badge_vert_stackedbar, badge_area, badge_scatter.",
+    {
+      pageId: z.string().describe("The page/view ID to create the card on (use viewId from App Studio apps)"),
+      body: z.string().describe("Full card body JSON. Must include: definition (with subscriptions.main, subscriptions.big_number, charts.main with chartType, dynamicTitle), dataProvider.dataSourceId, variables: true, columns: false"),
+    },
+    async ({ pageId, body }) => {
+      const res = await auth.fetch(`/api/content/v3/cards/kpi?pageId=${pageId}`, {
+        method: "PUT",
+        body,
+      });
+      if (!res.ok) {
+        return { content: [{ type: "text", text: `Error ${res.status}: ${await res.text()}` }] };
+      }
+      return { content: [{ type: "text", text: JSON.stringify(await res.json(), null, 2) }] };
+    }
+  );
+
+  server.tool(
+    "domo_card_update",
+    "Update an existing card's definition. PUT replaces the entire definition. Always read first via domo_card_get_definition, modify, then write back.",
+    {
+      cardId: z.string().describe("The card ID to update"),
+      body: z.string().describe("Full updated card body JSON"),
+    },
+    async ({ cardId, body }) => {
+      const res = await auth.fetch(`/api/content/v3/cards/kpi/${cardId}`, {
+        method: "PUT",
+        body,
+      });
+      if (!res.ok) {
+        return { content: [{ type: "text", text: `Error ${res.status}: ${await res.text()}` }] };
+      }
+      return { content: [{ type: "text", text: JSON.stringify(await res.json(), null, 2) }] };
+    }
+  );
+
+  server.tool(
+    "domo_beastmode_validate",
+    "Validate a BeastMode formula before creating it. Auto-fetches the dataset schema and checks that the expression is syntactically valid and all referenced columns exist. Returns allValid, resolved dataType, and any invalidColumns. Always validate before creating.",
+    {
+      expression: z.string().describe("The BeastMode expression to validate (e.g. SUM(`Revenue`))"),
+      name: z.string().describe("Display name for the calculated field"),
+      dataSourceId: z.string().describe("The dataset UUID to validate against"),
+    },
+    async ({ expression, name, dataSourceId }) => {
+      // Fetch dataset schema
+      const schemaRes = await auth.fetch(`/api/data/v3/datasources/${dataSourceId}/schema`);
+      if (!schemaRes.ok) {
+        return { content: [{ type: "text", text: `Error fetching schema: ${schemaRes.status}` }] };
+      }
+      const schemaData = await schemaRes.json() as any;
+      const rawColumns = schemaData.schemaContract?.schema?.columns ?? [];
+
+      const typeMap: Record<string, string> = {
+        STRING: "string", LONG: "numeric", DOUBLE: "numeric", DECIMAL: "numeric",
+        DATE: "date", DATETIME: "datetime",
+      };
+
+      const columns = rawColumns.map((col: any) => ({
+        id: col.name, name: col.name,
+        type: typeMap[col.type] ?? col.type?.toLowerCase() ?? "string",
+        isCalculation: false, isAggregatable: true, isEncrypted: false,
+        hidden: false, order: 0, sourceId: dataSourceId, isControlled: false, label: col.name,
+      }));
+
+      const meRes = await auth.fetch("/api/content/v2/users/me");
+      const me = await meRes.json() as any;
+
+      const res = await auth.fetch("/api/query/v1/functions/validateFormulas", {
+        method: "POST",
+        body: JSON.stringify({
+          dataSourceId,
+          columns,
+          formulas: {
+            validate_target: {
+              id: "validate_target", name, formula: expression,
+              status: "valid", dataType: "STRING", persistedOnDataSource: false,
+              isAggregatable: true, bignumber: false,
+              owner: { id: String(me.id), name: me.displayName ?? "", type: "USER", group: false },
+              nonAggregatedColumns: [], legacyId: 0, variable: false,
+              referenceCount: 0, usedByOtherCards: false, formulaDependencies: [],
+            },
+          },
+        }),
+      });
+      if (!res.ok) {
+        return { content: [{ type: "text", text: `Error ${res.status}: ${await res.text()}` }] };
+      }
+      return { content: [{ type: "text", text: JSON.stringify(await res.json(), null, 2) }] };
+    }
+  );
+
+  server.tool(
+    "domo_beastmode_create",
+    "Create a BeastMode calculated field on a dataset. BeastModes add computed columns (e.g. YoY growth, running totals) without modifying the underlying data. Prefer BeastMode over Magic ETL for presentation-layer calculations. Returns the created BeastMode with its legacyId (calculation_uuid) used for card column references.",
+    {
+      expression: z.string().describe("The BeastMode expression (e.g. SUM(`Revenue`) / SUM(`Cost`)). Use backticks around column names."),
+      name: z.string().describe("Display name for the calculated field"),
+      dataSourceId: z.string().describe("The dataset UUID to create the BeastMode on"),
+      dataType: z.string().optional().describe("Result data type: LONG, DOUBLE, DECIMAL, STRING, DATE, DATETIME (default DOUBLE)"),
+    },
+    async ({ expression, name, dataSourceId, dataType = "DOUBLE" }) => {
+      // Get current user ID for owner field
+      const meRes = await auth.fetch("/api/content/v2/users/me");
+      const me = await meRes.json() as any;
+
+      const res = await auth.fetch("/api/query/v1/functions/template?strict=false", {
+        method: "POST",
+        body: JSON.stringify({
+          expression,
+          id: 0,
+          name,
+          owner: Number(me.id ?? me.userId),
+          status: "VALID",
+          persistedOnDataSource: true,
+          locked: false,
+          dataType,
+          containsAggregation: expression.match(/SUM|AVG|COUNT|MIN|MAX|MEDIAN/i) !== null,
+          links: [{ resource: { id: dataSourceId, type: "DATA_SOURCE" }, visible: true }],
+        }),
+      });
+      if (!res.ok) {
+        return { content: [{ type: "text", text: `Error ${res.status}: ${await res.text()}` }] };
+      }
+      return { content: [{ type: "text", text: JSON.stringify(await res.json(), null, 2) }] };
+    }
+  );
+
+  // ── App Studio Pages (native layout surface) ───────────────────────
+
+  server.tool(
+    "domo_page_list",
+    "List CLASSIC Domo pages (legacy dashboards). These are NOT App Studio apps. For App Studio apps (preferred for new work), use domo_app_list instead. Classic pages have no programmatic layout API.",
+    {
+      limit: z.number().optional().describe("Max results (default 50)"),
+      offset: z.number().optional().describe("Pagination offset"),
+    },
+    async ({ limit = 50, offset = 0 }) => {
+      const res = await auth.fetch(`/api/content/v2/pages?limit=${limit}&offset=${offset}`);
+      if (!res.ok) {
+        return { content: [{ type: "text", text: `Error ${res.status}: ${await res.text()}` }] };
+      }
+      return { content: [{ type: "text", text: JSON.stringify(await res.json(), null, 2) }] };
+    }
+  );
+
+  // ── App Studio App CRUD ────────────────────────────────────────────
+
+  server.tool(
+    "domo_app_list",
+    "List App Studio apps in the Domo instance. App Studio apps are the preferred way to deliver analytics — they support multi-page views, custom navigation, canvas layouts, and theming. Use this instead of domo_page_list for discovering existing analytics experiences.",
+    {
+      limit: z.number().optional().describe("Max results (default 50)"),
+    },
+    async ({ limit = 50 }) => {
+      const res = await auth.fetch(`/api/content/v1/dataapps?limit=${limit}`);
+      if (!res.ok) {
+        return { content: [{ type: "text", text: `Error ${res.status}: ${await res.text()}` }] };
+      }
+      return { content: [{ type: "text", text: JSON.stringify(await res.json(), null, 2) }] };
+    }
+  );
+
+  server.tool(
+    "domo_app_create",
+    "Create a new App Studio app (PREFERRED method for building analytics experiences). Returns the dataAppId and landingViewId. The landing view's viewId doubles as a pageId for card and layout operations. Use this instead of classic pages for all new work.",
+    {
+      title: z.string().describe("App title"),
+      description: z.string().optional().describe("App description"),
+    },
+    async ({ title, description }) => {
+      const res = await auth.fetch("/api/content/v1/dataapps", {
+        method: "POST",
+        body: JSON.stringify({ title, description: description ?? "" }),
+      });
+      if (!res.ok) {
+        return { content: [{ type: "text", text: `Error ${res.status}: ${await res.text()}` }] };
+      }
+      return { content: [{ type: "text", text: JSON.stringify(await res.json(), null, 2) }] };
+    }
+  );
+
+  server.tool(
+    "domo_app_get",
+    "Get the full structure of an App Studio app including views, navigation, and theme.",
+    {
+      dataAppId: z.string().describe("The App Studio app ID"),
+    },
+    async ({ dataAppId }) => {
+      const res = await auth.fetch(`/api/content/v1/dataapps/${dataAppId}?includeHiddenViews=true`);
+      if (!res.ok) {
+        return { content: [{ type: "text", text: `Error ${res.status}: ${await res.text()}` }] };
+      }
+      return { content: [{ type: "text", text: JSON.stringify(await res.json(), null, 2) }] };
+    }
+  );
+
+  server.tool(
+    "domo_app_update",
+    "Update an App Studio app's configuration (title, nav orientation, theme, etc.). Must send the FULL app object — partial updates cause 400. Always GET first, modify, then PUT back.",
+    {
+      dataAppId: z.string().describe("The App Studio app ID"),
+      body: z.string().describe("Full app object JSON as returned by domo_app_get, with modifications"),
+    },
+    async ({ dataAppId, body }) => {
+      const res = await auth.fetch(`/api/content/v1/dataapps/${dataAppId}?includeHiddenViews=true`, {
+        method: "PUT",
+        body,
+      });
+      if (!res.ok) {
+        return { content: [{ type: "text", text: `Error ${res.status}: ${await res.text()}` }] };
+      }
+      return { content: [{ type: "text", text: JSON.stringify(await res.json(), null, 2) }] };
+    }
+  );
+
+  server.tool(
+    "domo_app_add_view",
+    "Add a new view (page) to an App Studio app. Returns the view with assigned pageId and layoutId.",
+    {
+      dataAppId: z.string().describe("The App Studio app ID"),
+      title: z.string().describe("View/page title"),
+    },
+    async ({ dataAppId, title }) => {
+      const instance = await auth.getInstance();
+      // Get current user ID for the owners array
+      const meRes = await auth.fetch("/api/content/v2/users/me");
+      const me = await meRes.json() as any;
+      const userId = me.id ?? me.userId;
+
+      const res = await auth.fetch(`/api/content/v1/dataapps/${dataAppId}/views`, {
+        method: "POST",
+        body: JSON.stringify({
+          owners: [{ id: userId, type: "USER", displayName: null }],
+          type: "dataappview",
+          title,
+          pageName: title,
+          locked: false,
+          mobileEnabled: true,
+          sharedViewPage: true,
+          virtualPage: false,
+        }),
+      });
+      if (!res.ok) {
+        return { content: [{ type: "text", text: `Error ${res.status}: ${await res.text()}` }] };
+      }
+      return { content: [{ type: "text", text: JSON.stringify(await res.json(), null, 2) }] };
+    }
+  );
+
+  server.tool(
+    "domo_app_navigation_update",
+    "Update App Studio app navigation (reorder pages, rename labels, set icons). Must send the FULL navigation array — missing system items causes 400. Always GET first via domo_app_get.",
+    {
+      dataAppId: z.string().describe("The App Studio app ID"),
+      navigation: z.string().describe("Full navigation array JSON"),
+    },
+    async ({ dataAppId, navigation }) => {
+      const res = await auth.fetch(`/api/content/v1/dataapps/${dataAppId}/navigation/reorder`, {
+        method: "PUT",
+        body: navigation,
+      });
+      if (!res.ok) {
+        return { content: [{ type: "text", text: `Error ${res.status}: ${await res.text()}` }] };
+      }
+      return { content: [{ type: "text", text: JSON.stringify(await res.json(), null, 2) }] };
+    }
+  );
+
+  // ── Page Layout ────────────────────────────────────────────────────
+
+  server.tool(
+    "domo_stack_get",
+    "Get the full structure of an App Studio view (page) including the layout grid, all card placements, page metadata, and display settings. The response contains pageLayoutV4 with: content[] (cards/headers/separators with display props), standard.template[] (desktop grid, 60 units wide), and compact.template[] (mobile grid, 12 units wide). Items are linked by contentKey. Use this to understand or replicate a page layout.",
+    {
+      viewId: z.string().describe("The view/page ID (use viewId from App Studio apps)"),
+    },
+    async ({ viewId }) => {
+      const res = await auth.fetch(`/api/content/v3/stacks/${viewId}`);
+      if (!res.ok) {
+        return { content: [{ type: "text", text: `Error ${res.status}: ${await res.text()}` }] };
+      }
+      return { content: [{ type: "text", text: JSON.stringify(await res.json(), null, 2) }] };
+    }
+  );
+
+  server.tool(
+    "domo_layout_update",
+    "Update a page layout (card positions, sizes, styles). MUST acquire write lock first via domo_layout_lock. Send the full layout object. Release lock after with domo_layout_unlock.",
+    {
+      layoutId: z.string().describe("The layout ID (from domo_layout_get response)"),
+      body: z.string().describe("Full layout object JSON"),
+    },
+    async ({ layoutId, body }) => {
+      const res = await auth.fetch(`/api/content/v4/pages/layouts/${layoutId}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json;charset=utf-8" },
+        body,
+      });
+      if (!res.ok) {
+        return { content: [{ type: "text", text: `Error ${res.status}: ${await res.text()}` }] };
+      }
+      return { content: [{ type: "text", text: JSON.stringify(await res.json(), null, 2) }] };
+    }
+  );
+
+  server.tool(
+    "domo_layout_lock",
+    "Acquire a write lock on a page layout. REQUIRED before any layout update. Returns lock details.",
+    {
+      layoutId: z.string().describe("The layout ID to lock"),
+    },
+    async ({ layoutId }) => {
+      const res = await auth.fetch(`/api/content/v4/pages/layouts/${layoutId}/writelock`, {
+        method: "PUT",
+        body: "{}",
+      });
+      if (!res.ok) {
+        return { content: [{ type: "text", text: `Error ${res.status}: ${await res.text()}` }] };
+      }
+      return { content: [{ type: "text", text: JSON.stringify(await res.json(), null, 2) }] };
+    }
+  );
+
+  server.tool(
+    "domo_layout_unlock",
+    "Release a write lock on a page layout. Always release after updating.",
+    {
+      layoutId: z.string().describe("The layout ID to unlock"),
+    },
+    async ({ layoutId }) => {
+      const res = await auth.fetch(`/api/content/v4/pages/layouts/${layoutId}/writelock`, {
+        method: "DELETE",
+      });
+      if (!res.ok) {
+        return { content: [{ type: "text", text: `Error ${res.status}: ${await res.text()}` }] };
+      }
+      return { content: [{ type: "text", text: "Lock released successfully." }] };
+    }
+  );
+}
