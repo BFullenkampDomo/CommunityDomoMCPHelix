@@ -113,25 +113,34 @@ export function registerDataTools(server: McpServer, auth: DomoAuth): void {
       updateMethod: z.string().optional().describe("REPLACE (default) to overwrite all data, or APPEND to add rows"),
     },
     async ({ datasetId, csvData, updateMethod = "REPLACE" }) => {
-      // Step 1: Init upload (also triggers streamId assignment if first upload)
-      const initRes = await auth.fetch(`/api/data/v3/datasources/${datasetId}/uploads/`, {
-        method: "POST",
-      });
-      if (!initRes.ok) {
-        return { content: [{ type: "text", text: `Upload init failed (${initRes.status}): ${await initRes.text()}` }] };
-      }
-      const upload = await initRes.json() as any;
-      const uploadId = upload.uploadId;
+      // Step 1: Get streamId (may need an init upload to assign one first)
+      let dsRes = await auth.fetch(`/api/data/v3/datasources/${datasetId}`);
+      let ds = await dsRes.json() as any;
+      let streamId = ds.streamId;
 
-      // Step 2: Get streamId for commit
-      const dsRes = await auth.fetch(`/api/data/v3/datasources/${datasetId}`);
-      const ds = await dsRes.json() as any;
-      const streamId = ds.streamId;
       if (!streamId) {
-        return { content: [{ type: "text", text: `No streamId found for dataset ${datasetId}. Init upload first to assign a stream.` }] };
+        // First upload — init assigns the streamId
+        await auth.fetch(`/api/data/v3/datasources/${datasetId}/uploads/`, { method: "POST" });
+        dsRes = await auth.fetch(`/api/data/v3/datasources/${datasetId}`);
+        ds = await dsRes.json() as any;
+        streamId = ds.streamId;
+      }
+      if (!streamId) {
+        return { content: [{ type: "text", text: `No streamId found for dataset ${datasetId}.` }] };
       }
 
-      // Step 3: Upload parts (split at ~10MB boundaries)
+      // Step 2: Create execution (REPLACE or APPEND)
+      const execRes = await auth.fetch(`/api/data/v1/streams/${streamId}/executions`, {
+        method: "POST",
+        body: JSON.stringify({ updateMethod }),
+      });
+      if (!execRes.ok) {
+        return { content: [{ type: "text", text: `Execution create failed (${execRes.status}): ${await execRes.text()}` }] };
+      }
+      const exec = await execRes.json() as any;
+      const execId = exec.executionId;
+
+      // Step 3: Upload parts via Stream API (split at ~10MB boundaries)
       const PART_SIZE = 10 * 1024 * 1024;
       const csvBytes = new TextEncoder().encode(csvData);
       const totalParts = Math.max(1, Math.ceil(csvBytes.length / PART_SIZE));
@@ -142,7 +151,7 @@ export function registerDataTools(server: McpServer, auth: DomoAuth): void {
         const partData = new TextDecoder().decode(csvBytes.slice(start, end));
 
         const partRes = await auth.fetch(
-          `/api/data/v3/datasources/${datasetId}/uploads/${uploadId}/parts/${partNum}`,
+          `/api/data/v1/streams/${streamId}/executions/${execId}/part/${partNum}`,
           { method: "PUT", headers: { "Content-Type": "text/csv" }, body: partData }
         );
         if (!partRes.ok) {
@@ -150,9 +159,9 @@ export function registerDataTools(server: McpServer, auth: DomoAuth): void {
         }
       }
 
-      // Step 4: Commit via Stream API
+      // Step 4: Commit
       const commitRes = await auth.fetch(
-        `/api/data/v1/streams/${streamId}/executions/${uploadId}/commit`,
+        `/api/data/v1/streams/${streamId}/executions/${execId}/commit`,
         { method: "PUT" }
       );
       if (!commitRes.ok) {
@@ -171,7 +180,7 @@ export function registerDataTools(server: McpServer, auth: DomoAuth): void {
           text: JSON.stringify({
             success: true,
             datasetId,
-            uploadId,
+            executionId: execId,
             streamId,
             parts: totalParts,
             bytes: csvBytes.length,
