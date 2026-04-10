@@ -52,10 +52,40 @@ export function registerAnalyticsTools(server: McpServer, auth: DomoAuth): void 
 
   server.tool(
     "domo_card_create",
-    "Create a native Domo card (bar, line, pie, KPI, table, etc.) on a page. ALWAYS prefer native cards before considering custom apps. For App Studio apps, use the viewId as the pageId. Provide the full card body JSON including definition (subscriptions, charts, formulas) and dataProvider. Card is created via PUT /content/v3/cards/kpi?pageId=. Common chartTypes: badge_vert_bar, badge_horiz_bar, badge_line, badge_pie, badge_donut, badge_singlevalue, badge_table, badge_vert_stackedbar, badge_area, badge_scatter.",
+    `Create a native Domo card on a page. ALWAYS prefer native cards before custom apps. For App Studio apps use viewId as pageId.
+
+BODY STRUCTURE (all fields required unless noted):
+{
+  "definition": {
+    "subscriptions": {
+      "big_number": { "name": "big_number", "columns": [<first VALUE column with aggregation+alias+format>], "filters": [] },
+      "main": { "name": "main", "columns": [<column mappings>], "filters": [], "orderBy": [], "groupBy": [<auto from ITEM/SERIES columns>], "fiscal": false, "projection": false, "distinct": false }
+    },
+    "formulas": { "dsUpdated": [], "dsDeleted": [], "card": [] },
+    "annotations": { "new": [], "modified": [], "deleted": [] },
+    "conditionalFormats": { "card": [], "datasource": [] },
+    "controls": [],
+    "segments": { "active": [], "create": [], "update": [], "delete": [] },
+    "charts": { "main": { "component": "main", "chartType": "<type>", "overrides": {}, "goal": null } },
+    "dynamicTitle": { "text": [{"text": "<title>", "type": "TEXT"}] },
+    "dynamicDescription": { "text": [{"text": "<desc>", "type": "TEXT"}], "displayOnCardDetails": true },
+    "chartVersion": "12", "inputTable": false, "noDateRange": false, "title": "<title>", "description": "<desc>"
+  },
+  "dataProvider": { "dataSourceId": "<DATASET_UUID>" },
+  "variables": true,
+  "columns": false
+}
+
+COLUMN MAPPINGS: {"column":"Name","mapping":"ITEM"} or {"column":"Revenue","mapping":"VALUE","aggregation":"SUM"} or {"column":"Category","mapping":"SERIES"}. For BeastModes use "formulaId" instead of "column". groupBy auto-built from ITEM+SERIES columns: [{"column":"Name"}].
+
+BIG_NUMBER: Must have columns populated for all chart types EXCEPT badge_singlevalue (use empty []). First VALUE column with aggregation, alias, format: {"type":"abbreviated","format":"#A"}.
+
+CHART TYPES: badge_vert_bar, badge_horiz_bar, badge_vert_stackedbar, badge_horiz_stackedbar, badge_pie, badge_donut, badge_two_trendline (NOT badge_line — returns 400), badge_singlevalue, badge_table, badge_area, badge_scatter, badge_funnel, badge_bubble, badge_heat_map, badge_treemap, badge_radar, badge_waterfall, badge_gauge, badge_gauge_fill, badge_multi_value_cols, badge_pop_multi_value.
+
+CRITICAL: conditionalFormats and segments must be OBJECTS not arrays. variables must be true. columns must be false. dataProvider.dataSourceId NOT dsId.`,
     {
       pageId: z.string().describe("The page/view ID to create the card on (use viewId from App Studio apps)"),
-      body: z.string().describe("Full card body JSON. Must include: definition (with subscriptions.main, subscriptions.big_number, charts.main with chartType, dynamicTitle), dataProvider.dataSourceId, variables: true, columns: false"),
+      body: z.string().describe("Full card body JSON per the schema above"),
     },
     async ({ pageId, body }) => {
       const res = await auth.fetch(`/api/content/v3/cards/kpi?pageId=${pageId}`, {
