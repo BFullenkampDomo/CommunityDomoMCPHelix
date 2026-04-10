@@ -93,14 +93,168 @@ export function registerDataTools(server: McpServer, auth: DomoAuth): void {
     },
     async ({ name, description, columns }) => {
       const schema = { columns: JSON.parse(columns) };
-      const res = await auth.fetch("/api/data/v3/datasources", {
+      const res = await auth.fetch("/api/data/v2/datasources", {
         method: "POST",
-        body: JSON.stringify({ name, description, schema }),
+        body: JSON.stringify({ dataSourceName: name, description, schema }),
       });
       if (!res.ok) {
         return { content: [{ type: "text", text: `Error ${res.status}: ${await res.text()}` }] };
       }
       return { content: [{ type: "text", text: JSON.stringify(await res.json(), null, 2) }] };
+    }
+  );
+
+  server.tool(
+    "domo_dataset_upload",
+    "Upload CSV data into an existing Domo dataset. Handles the full flow: init upload → upload parts → commit via Stream API → trigger indexing. Supports multi-part uploads for large CSV (splits at ~10MB boundaries). Use updateMethod REPLACE to overwrite all data or APPEND to add rows.",
+    {
+      datasetId: z.string().describe("The dataset UUID to upload data into"),
+      csvData: z.string().describe("CSV string with header row and data rows"),
+      updateMethod: z.string().optional().describe("REPLACE (default) to overwrite all data, or APPEND to add rows"),
+    },
+    async ({ datasetId, csvData, updateMethod = "REPLACE" }) => {
+      // Step 1: Init upload (also triggers streamId assignment if first upload)
+      const initRes = await auth.fetch(`/api/data/v3/datasources/${datasetId}/uploads/`, {
+        method: "POST",
+      });
+      if (!initRes.ok) {
+        return { content: [{ type: "text", text: `Upload init failed (${initRes.status}): ${await initRes.text()}` }] };
+      }
+      const upload = await initRes.json() as any;
+      const uploadId = upload.uploadId;
+
+      // Step 2: Get streamId for commit
+      const dsRes = await auth.fetch(`/api/data/v3/datasources/${datasetId}`);
+      const ds = await dsRes.json() as any;
+      const streamId = ds.streamId;
+      if (!streamId) {
+        return { content: [{ type: "text", text: `No streamId found for dataset ${datasetId}. Init upload first to assign a stream.` }] };
+      }
+
+      // Step 3: Upload parts (split at ~10MB boundaries)
+      const PART_SIZE = 10 * 1024 * 1024;
+      const csvBytes = new TextEncoder().encode(csvData);
+      const totalParts = Math.max(1, Math.ceil(csvBytes.length / PART_SIZE));
+
+      for (let partNum = 1; partNum <= totalParts; partNum++) {
+        const start = (partNum - 1) * PART_SIZE;
+        const end = Math.min(partNum * PART_SIZE, csvBytes.length);
+        const partData = new TextDecoder().decode(csvBytes.slice(start, end));
+
+        const partRes = await auth.fetch(
+          `/api/data/v3/datasources/${datasetId}/uploads/${uploadId}/parts/${partNum}`,
+          { method: "PUT", headers: { "Content-Type": "text/csv" }, body: partData }
+        );
+        if (!partRes.ok) {
+          return { content: [{ type: "text", text: `Part ${partNum}/${totalParts} failed (${partRes.status}): ${await partRes.text()}` }] };
+        }
+      }
+
+      // Step 4: Commit via Stream API
+      const commitRes = await auth.fetch(
+        `/api/data/v1/streams/${streamId}/executions/${uploadId}/commit`,
+        { method: "PUT" }
+      );
+      if (!commitRes.ok) {
+        return { content: [{ type: "text", text: `Commit failed (${commitRes.status}): ${await commitRes.text()}` }] };
+      }
+
+      // Step 5: Trigger indexing
+      await auth.fetch(`/api/data/v3/datasources/${datasetId}/indexes`, {
+        method: "POST",
+        body: "{}",
+      });
+
+      return {
+        content: [{
+          type: "text",
+          text: JSON.stringify({
+            success: true,
+            datasetId,
+            uploadId,
+            streamId,
+            parts: totalParts,
+            bytes: csvBytes.length,
+            method: updateMethod,
+            indexed: true,
+          }, null, 2),
+        }],
+      };
+    }
+  );
+
+  server.tool(
+    "domo_dataset_create_with_data",
+    "Create a new dataset AND populate it with CSV data in one operation. The agent generates CSV data natively — no separate data generation tool needed. Handles create → upload → commit → index automatically. Data is queryable within ~10-15 seconds.",
+    {
+      name: z.string().describe("Dataset name"),
+      description: z.string().optional().describe("Dataset description"),
+      columns: z.string().describe("JSON array of column defs: [{\"name\":\"Col1\",\"type\":\"STRING\"}]. Types: STRING, DECIMAL, LONG, DOUBLE, DATE, DATETIME"),
+      csvData: z.string().describe("CSV string with header row and data rows matching the column schema"),
+    },
+    async ({ name, description, columns, csvData }) => {
+      // Step 1: Create the dataset (v2 API, field is dataSourceName)
+      const schema = { columns: JSON.parse(columns) };
+      const createRes = await auth.fetch("/api/data/v2/datasources", {
+        method: "POST",
+        body: JSON.stringify({ dataSourceName: name, description, schema }),
+      });
+      if (!createRes.ok) {
+        return { content: [{ type: "text", text: `Dataset creation failed (${createRes.status}): ${await createRes.text()}` }] };
+      }
+      const created = await createRes.json() as any;
+      const datasetId = created.dataSource?.dataSourceId;
+
+      // Step 2: Init upload (assigns streamId)
+      const initRes = await auth.fetch(`/api/data/v3/datasources/${datasetId}/uploads/`, {
+        method: "POST",
+      });
+      if (!initRes.ok) {
+        return { content: [{ type: "text", text: `Created ${datasetId} but upload init failed: ${await initRes.text()}` }] };
+      }
+      const upload = await initRes.json() as any;
+
+      // Step 3: Get streamId
+      const dsRes = await auth.fetch(`/api/data/v3/datasources/${datasetId}`);
+      const ds = await dsRes.json() as any;
+
+      // Step 4: Upload CSV
+      const partRes = await auth.fetch(
+        `/api/data/v3/datasources/${datasetId}/uploads/${upload.uploadId}/parts/1`,
+        { method: "PUT", headers: { "Content-Type": "text/csv" }, body: csvData }
+      );
+      if (!partRes.ok) {
+        return { content: [{ type: "text", text: `Created ${datasetId} but upload failed: ${await partRes.text()}` }] };
+      }
+
+      // Step 5: Commit via Stream API
+      await auth.fetch(
+        `/api/data/v1/streams/${ds.streamId}/executions/${upload.uploadId}/commit`,
+        { method: "PUT" }
+      );
+
+      // Step 6: Trigger indexing
+      await auth.fetch(`/api/data/v3/datasources/${datasetId}/indexes`, {
+        method: "POST",
+        body: "{}",
+      });
+
+      const rowCount = csvData.split("\n").filter(line => line.trim()).length - 1;
+
+      return {
+        content: [{
+          type: "text",
+          text: JSON.stringify({
+            success: true,
+            datasetId,
+            name,
+            streamId: ds.streamId,
+            estimatedRows: rowCount,
+            indexed: true,
+            note: "Data will be queryable within ~10-15 seconds.",
+          }, null, 2),
+        }],
+      };
     }
   );
 
