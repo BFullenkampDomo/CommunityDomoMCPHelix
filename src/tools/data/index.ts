@@ -325,9 +325,45 @@ export function registerDataTools(server: McpServer, auth: DomoAuth): void {
 
   server.tool(
     "domo_etl_create",
-    "Create a Magic ETL dataflow. Provide the full dataflow definition as JSON including inputs, outputs, and actions (LoadFromVault, MergeJoin, GroupBy, PublishToVault, etc.). The dataflow can be executed immediately after creation. databaseType MUST be 'MAGIC'. Use relationshipType 'MTM' for joins (not MANY_TO_MANY). Set dataSourceId to null in outputs to auto-create the output dataset.",
+    `Create a Magic ETL dataflow. Executes immediately after creation — no UI save required.
+
+TOP-LEVEL STRUCTURE:
+{ "name": "...", "databaseType": "MAGIC", "draft": false, "enabled": true, "runState": "ENABLED",
+  "engineProperties": { "kettle.mode": "STRICT" },
+  "computeCloud": "<cloudId>",  // REQUIRED if inputs are Snowflake native — get from dataset metadata cloudId
+  "inputs": [...], "outputs": [...], "actions": [...],
+  "gui": { "version": "1.0", "useGraphUI": true, "canvases": { "default": { "canvasSettings": {}, "elements": [...], "disabledActions": [] } } }
+}
+
+INPUTS: [{ "dataSourceId": "<UUID>", "dataSourceName": "...", "executeFlowWhenUpdated": false, "onlyLoadNewVersions": false, "recentVersionCutoffMs": 0 }]
+
+OUTPUTS: [{ "dataSourceId": null, "dataSourceName": "...", "versionChainType": "REPLACE" }]  (null = auto-create on first run)
+
+ACTION TYPES (each has id, type, name, dependsOn[], settings: { preferredDatabaseEntityType: "TEMP_VIEW" }, gui, tables: [{}]):
+
+LoadFromVault (input): { "type": "LoadFromVault", "id": "LoadFromVault-xxx", "dataSourceId": "<UUID>", "sourceType": "AUTO", "propagateAi": false, "filterPolicy": "LEGACY" }
+
+MergeJoin: { "type": "MergeJoin", "joinType": "LEFT OUTER|INNER|RIGHT OUTER|FULL OUTER", "relationshipType": "MTM" (NOT MANY_TO_MANY), "step1": "<leftActionId>", "step2": "<rightActionId>", "keys1": ["col"], "keys2": ["col"], "schemaModification2": [{ "name": "col", "rename": "", "remove": true }] }
+
+GroupBy: { "type": "GroupBy", "input": "<actionId>", "groups": [{"name":"col"}], "fields": [{ "name": "Output Name", "source": "col", "type": "SUM|AVERAGE|COUNT_ALL|MIN|MAX", "valuefield": null, "expression": null, "settings": null }] }
+  Expression aggregation: { "name": "...", "source": null, "type": null, "expression": "SUM(IFNULL(\`col\`,0))", ... }
+
+ExpressionEvaluator: { "type": "ExpressionEvaluator", "input": "<actionId>", "expressions": [{ "expression": "YEAR(\`date_col\`)", "fieldName": "YEAR", "settings": {} }] }
+
+WindowAction: { "type": "WindowAction", "input": "<actionId>", "groupRules": [{"column":"col","caseSensitive":false}], "orderRules": [{"column":"col","ascending":true}], "additions": [{"name":"Rank","operation":{"type":"RANKING","operationType":"ROW_NUMBER"}}] }
+
+SelectValues: { "type": "SelectValues", "input": "<actionId>", "fields": [{ "name": "col", "rename": null, "remove": false }] }
+
+PublishToVault: { "type": "PublishToVault", "dependsOn": ["<actionId>"], "inputs": ["<actionId>"], "settings": { "preferredDatabaseEntityType": "DYNAMIC_TABLE" }, "dataSource": { "guid": null, "type": "DataFlow", "name": "..." }, "versionChainType": "REPLACE", "schemaSource": "DATAFLOW", "partitioned": false }
+
+CANVAS GUI: Organize tiles left-to-right in colored sections:
+Section: { "id": "<uuid>", "type": "Section", "x": 24, "y": 24, "width": 384, "height": 560, "name": "Inputs", "backgroundColor": "var(--colorChartBlue6)" }
+Tile: { "id": "<actionId>", "type": "Tile", "x": 72, "y": 56, "parentId": "<sectionId>" }
+Colors: Blue6=inputs, Orange6=transforms, Green6=aggregation, Purple6=output.
+
+SNOWFLAKE CLOUD: If input datasets have cloudEngine:"SNOWFLAKE", set computeCloud to their cloudId. Check dataset metadata first. Mismatched clouds cause indexing failures.`,
     {
-      definition: z.string().describe("Full dataflow JSON definition. Must include: name, databaseType ('MAGIC'), inputs[], outputs[], actions[]. See Magic ETL reference for action type schemas."),
+      definition: z.string().describe("Full dataflow JSON definition per the schema above"),
     },
     async ({ definition }) => {
       const body = JSON.parse(definition);

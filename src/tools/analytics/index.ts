@@ -281,7 +281,21 @@ CRITICAL: conditionalFormats and segments must be OBJECTS not arrays. variables 
 
   server.tool(
     "domo_app_update",
-    "Update an App Studio app's configuration (title, nav orientation, theme, etc.). Must send the FULL app object — partial updates cause 400. Always GET first, modify, then PUT back.",
+    `Update an App Studio app's configuration. Must send the FULL app object — partial updates cause 400. Always domo_app_get first, modify, then PUT back.
+
+Key fields you can change:
+  navOrientation: "TOP" | "LEFT" | "BOTTOM" — controls nav bar position. LEFT gives a sidebar nav.
+  showDomoNavigation: true|false — MUST be false when navOrientation is LEFT
+  showNavigation: true|false — whether nav is visible
+  showTitle: true|false — set false for LEFT nav (wastes space)
+  showLogo: true|false — set false for LEFT nav
+  title: string — app title
+  description: string
+  iconDataFileId: number|null — custom app icon (upload PNG via data file API first)
+  navIconDataFileId: number|null — nav sidebar icon (usually same as iconDataFileId)
+
+Read-only fields (ignored on PUT): userAccess, isOwner, isFavorite, canEdit.
+Does NOT update views, navigations, or layouts — use dedicated endpoints for those.`,
     {
       dataAppId: z.string().describe("The App Studio app ID"),
       body: z.string().describe("Full app object JSON as returned by domo_app_get, with modifications"),
@@ -334,7 +348,16 @@ CRITICAL: conditionalFormats and segments must be OBJECTS not arrays. variables 
 
   server.tool(
     "domo_app_navigation_update",
-    "Update App Studio app navigation (reorder pages, rename labels, set icons). Must send the FULL navigation array — missing system items causes 400. Always GET first via domo_app_get.",
+    `Update App Studio app navigation — reorder pages, rename labels, set icons. Must send the FULL navigation array — missing system items causes 400.
+
+GET the current nav first via domo_app_get (navigations field), modify, then PUT here.
+
+Nav entry structure:
+{ "dataAppId": 12345, "entity": "VIEW", "entityId": "993651024", "title": "Page Name", "navOrder": 2, "visible": true, "icon": { "value": "dashboard", "size": "DEFAULT" }, "iconPosition": "LEFT" }
+
+Entity types: HOME, VIEW, AI_ASSISTANT, CONTROLS, DISTRIBUTE, MORE.
+Only VIEW entries correspond to your pages. System entries (HOME, AI_ASSISTANT, etc.) must be included or you get 400.
+Common icon values: home, dashboard, chart_bar, chart_line, table, settings, search, filter, globe, people, money, clock, star, flag.`,
     {
       dataAppId: z.string().describe("The App Studio app ID"),
       navigation: z.string().describe("Full navigation array JSON"),
